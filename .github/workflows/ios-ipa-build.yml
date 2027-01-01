@@ -8,11 +8,11 @@ name: iOS IPA Build
 #   2. 把产物作为 GitHub Release 附件发布，方便直接下载（无需登录）。
 #
 # 触发方式：推送到 main 且改动了本文件，或在 Actions 页面手动 Run workflow。
-# retry: 1 (GitHub 托管 macOS 运行器排队容量不足时，重新推送本文件即可重跑)
+# retry: 2 (GitHub 托管 macOS 运行器排队容量不足时，重新推送本文件即可重跑；build/ios 分支用于重试，不触发 CI)
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'build/ios']
     paths:
       - '.github/workflows/ios-ipa-build.yml'
   workflow_dispatch:
