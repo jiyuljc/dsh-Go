@@ -1,0 +1,18 @@
+name: Runner Probe
+on: push
+jobs:
+  macos26:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - run: sw_vers; xcodebuild -version
+  macos15:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - run: sw_vers; xcodebuild -version
+  macos15arm:
+    runs-on: macos-15-arm64
+    timeout-minutes: 25
+    steps:
+      - run: sw_vers; xcodebuild -version
