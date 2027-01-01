@@ -13,13 +13,13 @@ name: iOS IPA Build
 #   5. tooling/ios/check-archive.sh：xcodebuild archive --no-codesign 并校验产物
 #   6. 上传 ios-unsigned-ipa 产物，并作为 GitHub Release 附件发布
 #
-# 触发：推送到 main 或 build/ios 且改动本文件，或在 Actions 页手动 Run workflow。
-# 重试：在本文件加一行注释并推送到 build/ios 即可（build/ios 不触发 CI）。
-# retry: 1 (preinstalled llvm@20 + lld@20 bottle; no source build of LLVM)
+# 触发：推送到 main、build/ios 或 build/ios-v3 且改动本文件，或在 Actions 页手动 Run workflow。
+# 重试：在本文件加一行注释并推送到 build/ios-v3 即可。
+# retry: 2 (preinstalled llvm@20 + lld@20 bottle relocated by hand)
 
 on:
   push:
-    branches: [main, 'build/ios']
+    branches: [main, 'build/ios', 'build/ios-v3']
     paths:
       - '.github/workflows/ios-ipa-build.yml'
   workflow_dispatch:
@@ -89,13 +89,16 @@ jobs:
       - name: Install the iSH build tools
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
           HOMEBREW_NO_ENV_HINTS: "1"
+          # lld@20 20.1.8 Intel (x86_64 sonoma) bottle: 1.9 MB, depends on llvm@20
+          LLD_BOTTLE_URL: https://ghcr.io/v2/homebrew/core/lld/20/blobs/sha256:d4a01c675382bd918542b3a035a8731dd338c94cf1d67769fa2aa5cc84ef4a15
         run: |
-          # Intel (x86_64) macOS has no Homebrew bottle for the newest llvm/lld,
-          # so `brew install llvm lld` compiles LLVM from source for hours.
-          # The image already ships Homebrew llvm@20 (clang), and its matching
-          # lld@20 still has a small Intel bottle; install only that.
+          set -euo pipefail
+          # Intel macOS has no Homebrew bottle for llvm/lld 23, so
+          # `brew install llvm lld` compiles LLVM from source for hours.
+          # The image already ships Homebrew llvm@20 (clang); its matching
+          # lld@20 has a small Intel bottle, which is fetched and relocated here.
+          brew_prefix="$(brew --prefix)"
           llvm_bin=""
           for formula in llvm@20 llvm@19 llvm; do
             prefix="$(brew --prefix "$formula" 2>/dev/null || true)"
@@ -105,16 +108,28 @@ jobs:
             echo "::error title=iSH tools::No preinstalled Homebrew LLVM found"
             exit 1
           fi
-          lld_bin=""
-          for formula in lld@20 lld@19 lld; do
-            prefix="$(brew --prefix "$formula" 2>/dev/null || true)"
-            if [ -n "$prefix" ] && [ -x "$prefix/bin/ld.lld" ]; then lld_bin="$prefix/bin"; break; fi
+          lld_root="$HOME/ish-lld"
+          rm -rf "$lld_root"
+          mkdir -p "$lld_root"
+          token="$(curl -fsS "https://ghcr.io/token?service=ghcr.io&scope=repository:homebrew/core/lld:pull" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
+          curl -fsSL --retry 3 -H "Authorization: Bearer $token" -o "$RUNNER_TEMP/lld20.tar.gz" "$LLD_BOTTLE_URL"
+          tar xzf "$RUNNER_TEMP/lld20.tar.gz" -C "$lld_root" --strip-components 2
+          chmod -R u+w "$lld_root"
+          python3 - "$lld_root" "$brew_prefix" <<'PY'
+          import pathlib, sys
+          root, prefix = pathlib.Path(sys.argv[1]), sys.argv[2].encode()
+          placeholder = b'@@HOMEBREW_PREFIX@@'
+          replacement = prefix + b'\0' * (len(placeholder) - len(prefix))
+          for path in root.rglob('*'):
+              if path.is_file() and not path.is_symlink():
+                  data = path.read_bytes()
+                  if placeholder in data:
+                      path.write_bytes(data.replace(placeholder, replacement))
+          PY
+          for f in "$lld_root/bin/lld" "$lld_root"/lib/*.dylib; do
+            codesign --force --sign - "$f"
           done
-          if [ -z "$lld_bin" ]; then
-            brew install --force-bottle lld@20
-            lld_bin="$(brew --prefix lld@20)/bin"
-          fi
-          test -x "$lld_bin/ld.lld"
+          lld_bin="$lld_root/bin"
           python3 -m venv "$RUNNER_TEMP/ish-tools"
           "$RUNNER_TEMP/ish-tools/bin/pip" install --quiet meson==1.7.2 ninja==1.11.1.4
           echo "$RUNNER_TEMP/ish-tools/bin" >> "$GITHUB_PATH"
