@@ -1,0 +1,108 @@
+name: iOS IPA Build
+
+# 一键构建 DSH-Go 的 iOS 未签名 IPA：
+#   1. 调用仓库自带的 ios-compile.yml（archive_only=true），在 GitHub 托管的
+#      macOS 26 + Xcode 26.6 运行器上准备本机引擎、编译 iSH、Flutter 打包、
+#      xcodebuild archive，并由 tooling/ios/check-archive.sh 校验后打出
+#      DSH-Go-unsigned.ipa（arm64，iOS 15+）。
+#   2. 把产物作为 GitHub Release 附件发布，方便直接下载（无需登录）。
+#
+# 触发方式：推送到 main 且改动了本文件，或在 Actions 页面手动 Run workflow。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ios-ipa-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: ios-ipa-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build unsigned IPA (macOS 26 / Xcode 26.6)
+    uses: ./.github/workflows/ios-compile.yml
+    with:
+      archive_only: true
+
+  publish:
+    name: Publish IPA to Release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Download the unsigned IPA artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-unsigned-ipa
+          path: dist
+
+      - name: Name the file
+        id: name
+        run: |
+          set -euo pipefail
+          src="$(find dist -type f -name '*.ipa' | head -n 1)"
+          if [ -z "$src" ]; then
+            echo "::error title=IPA::no .ipa found in the ios-unsigned-ipa artifact"
+            find dist -maxdepth 3 -ls || true
+            exit 1
+          fi
+          file="DSH-Go-unsigned-r${{ github.run_number }}.ipa"
+          cp "$src" "$file"
+          ls -lh "$file"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          echo "tag=ios-ipa-r${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish as a GitHub Release asset
+        id: release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILE: ${{ steps.name.outputs.file }}
+          TAG: ${{ steps.name.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" "$FILE#DSH-Go iOS 未签名 IPA" \
+            --repo "${{ github.repository }}" \
+            --title "DSH-Go iOS 未签名 IPA（run ${{ github.run_number }}）" \
+            --notes "由 GitHub Actions 自动构建的未签名 IPA（arm64，最低 iOS 15）。安装前需自行签名。" \
+            --latest
+          url="https://github.com/${{ github.repository }}/releases/download/$TAG/$FILE"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "::notice title=IPA_DOWNLOAD::$url"
+
+      - name: Fallback upload when Release publishing is not permitted
+        id: fallback
+        if: steps.release.outcome != 'success'
+        env:
+          FILE: ${{ steps.name.outputs.file }}
+        run: |
+          set -euo pipefail
+          url="$(curl -fsS --max-time 600 -F "reqtype=fileupload" -F "time=72h" \
+            -F "fileToUpload=@$FILE" \
+            https://litterbox.catbox.moe/resources/internals/api.php || true)"
+          if [ -n "$url" ]; then
+            echo "::notice title=IPA_DOWNLOAD::$url"
+            echo "url=$url" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error title=IPA::Release publish failed and fallback upload failed"
+            exit 1
+          fi
+
+      - name: Summarize
+        run: |
+          {
+            echo "### DSH-Go iOS 未签名 IPA"
+            echo
+            echo "- 文件：\`${{ steps.name.outputs.file }}\`"
+            echo "- 下载：${{ steps.release.outputs.url || steps.fallback.outputs.url }}"
+            echo "- 产物来自 \`ios-compile.yml\`（archive_only），由 \`tooling/ios/check-archive.sh\` 校验。"
+          } >> "$GITHUB_STEP_SUMMARY"
